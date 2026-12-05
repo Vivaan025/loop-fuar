@@ -1,0 +1,40 @@
+# 8-loop variant of enwik8.yaml: tests whether future-value grows when a refined token has more
+# later loops in which other tokens can read it. Everything else is identical.
+#
+# enwik8, the standard byte-level benchmark (Hutter Prize data; 90M/5M/5M split as in
+# Transformer-XL and most later work). Reported in bits per character. With 256 output classes
+# the readout is cheap, which makes counterfactual collection fast.
+# Prepare once:  python -m fuar.prepare_data --config configs/enwik8.yaml
+model:
+  d_model: 512
+  n_heads: 8
+  d_ff: 2048
+  max_loops: 8
+  min_loops: 1
+  max_seq_len: 512
+data:
+  seq_len: 512
+  data_dir: data/enwik8
+  source: enwik8
+  tokenizer: bytes
+  unit: char
+train:
+  out_dir: runs/enwik8_L8_s0
+  schedule: random
+  batch_size: 64
+  max_steps: 60000
+  lr: 6.0e-4
+  warmup_steps: 2000
+  eval_interval: 2000
+  ckpt_interval: 2000
+collect:
+  n_train: 400000
+  n_val: 100000
+  batch_size: 16
+  future_window: 128
+  cf_chunk: 128
+eval:
+  batch_size: 32
+  max_batches: 100
+  policies: [random, entropy, self, future, fuar]
+  rates: [0.125, 0.25, 0.5, 0.75]
