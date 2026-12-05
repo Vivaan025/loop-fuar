@@ -1,0 +1,47 @@
+# Tiny end-to-end run that exercises every stage in about a minute. Results are meaningless.
+model:
+  d_model: 64
+  n_heads: 4
+  d_ff: 128
+  max_loops: 4
+  min_loops: 1
+  max_seq_len: 64
+data:
+  name: synthetic
+  seq_len: 64
+  data_dir: data/smoke
+  n_vars: 24
+  n_values: 8
+  n_train: 2000
+  n_val: 256
+  n_test: 256
+train:
+  out_dir: runs/smoke
+  schedule: random
+  batch_size: 32
+  max_steps: 300
+  warmup_steps: 50
+  lr: 2.0e-3
+  log_interval: 100
+  eval_interval: 150
+  eval_batches: 4
+  ckpt_interval: 150
+collect:
+  n_train: 6000
+  n_val: 2000
+  batch_size: 16
+  samples_per_loop: 8
+  future_window: 16
+  cf_chunk: 128
+  shard_size: 2000
+utility:
+  epochs: 3
+  batch_size: 256
+  hidden: 32
+eval:
+  batch_size: 32
+  max_batches: 4
+  policies: [random, entropy, self, future, fuar, oracle_total]
+  rates: [0.25, 0.5]
+  oracle_batches: 1
+  n_boot: 200
