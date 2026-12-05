@@ -1,6 +1,17 @@
-# 8-loop variant of enwik8.yaml: tests whether future-value grows when a refined token has more
-# later loops in which other tokens can read it. Everything else is identical.
+# 8-loop variant of enwik8.yaml: does future-value grow, and become more predictable, when a
+# refined token has more later loops in which other tokens can read it?
 #
+# Differences from enwik8.yaml, all deliberate (everything else is identical):
+#   model.max_loops   4 -> 8
+#   train.max_steps   60000 -> 30000   equal training compute: the dense training path evaluates
+#                                      the block on every token in every loop, so one 8-loop step
+#                                      costs two 4-loop steps. The 8-loop model therefore sees
+#                                      half as much text. Warm-up, peak LR and the final LR are
+#                                      unchanged; the cosine decay spans each model's own budget.
+#   collect.n_*       x 7/3            same number of counterfactuals per extra loop (7 loops, not 3)
+#   eval.rates        budgets that give the same block applications per token as the 4-loop
+#                     rates 0.125 / 0.25 / 0.5 / 0.75 / 1.0:  rate8 = rate4 * 3/7
+#                     (1.375, 1.75, 2.5, 3.25 and 4.0 applications per token)
 # enwik8, the standard byte-level benchmark (Hutter Prize data; 90M/5M/5M split as in
 # Transformer-XL and most later work). Reported in bits per character. With 256 output classes
 # the readout is cheap, which makes counterfactual collection fast.
@@ -22,14 +33,14 @@ train:
   out_dir: runs/enwik8_L8_s0
   schedule: random
   batch_size: 64
-  max_steps: 60000
+  max_steps: 30000
   lr: 6.0e-4
   warmup_steps: 2000
   eval_interval: 2000
   ckpt_interval: 2000
 collect:
-  n_train: 400000
-  n_val: 100000
+  n_train: 933334
+  n_val: 233334
   batch_size: 16
   future_window: 128
   cf_chunk: 128
@@ -37,4 +48,4 @@ eval:
   batch_size: 32
   max_batches: 100
   policies: [random, entropy, self, future, fuar]
-  rates: [0.125, 0.25, 0.5, 0.75]
+  rates: [0.053571, 0.107143, 0.214286, 0.321429, 0.428571]

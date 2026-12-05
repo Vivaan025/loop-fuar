@@ -18,9 +18,9 @@ from fuar.utils import block_macs
 B, T, V = 3, 24, 50
 
 
-def make_model(share=True, min_loops=1, seed=0):
+def make_model(share=True, min_loops=1, seed=0, max_loops=4):
     torch.manual_seed(seed)
-    cfg = ModelConfig(vocab_size=V, d_model=32, n_heads=4, d_ff=64, max_loops=4, min_loops=min_loops,
+    cfg = ModelConfig(vocab_size=V, d_model=32, n_heads=4, d_ff=64, max_loops=max_loops, min_loops=min_loops,
                       share_weights=share, max_seq_len=64)
     model = LoopedTransformer(cfg).double().eval()
     # The default init makes updates tiny; perturb so that tests exercise non-trivial dynamics.
@@ -117,14 +117,16 @@ def test_topk_budget_is_exact():
     assert masks[:, 0].all() and (masks[:, 1:].sum(-1) == 10).all()
 
 
-def test_counterfactual_matches_brute_force():
-    """The cached single-flip shortcut must equal re-running the model with the flipped mask."""
-    model = make_model()
+@pytest.mark.parametrize("R", [4, 8])
+def test_counterfactual_matches_brute_force(R):
+    """The cached single-flip shortcut must equal re-running the model with the flipped mask,
+    in every extra loop and at every recurrence depth used in the experiments."""
+    model = make_model(max_loops=R)
     x, y, g = batch()
-    masks = sample_random_masks(B, T, 4, 1, 0.5, x.device, g)
+    masks = sample_random_masks(B, T, R, 1, 0.5, x.device, g)
     out = model(x, y, masks=masks, trace=True)
     W = 6
-    for r in (1, 2, 3):
+    for r in range(1, R):
         for b, t in ((0, 2), (1, 9), (2, 17)):
             h_alt = torch.where(masks[:, r].unsqueeze(-1), out.states[r], out.cands[r])
             delta, valid = flip_window_deltas(model, out.states[r + 1], h_alt, r, masks, y, out.token_loss,
@@ -134,16 +136,18 @@ def test_counterfactual_matches_brute_force():
             brute = (out.token_loss - model(x, y, masks=flipped).token_loss)[b, t : t + W + 1]
             assert valid.all()
             assert torch.allclose(delta[0], brute, atol=1e-10)
-            if r == 3:
+            if r == R - 1:
                 assert (delta[0, 1:] == 0).all()
 
 
-def test_measure_batch_sign_and_null():
-    model = make_model()
+@pytest.mark.parametrize("R", [4, 8])
+def test_measure_batch_sign_and_null(R):
+    model = make_model(max_loops=R)
     x, y, g = batch()
-    masks = sample_random_masks(B, T, 4, 1, 0.5, x.device, g)
+    masks = sample_random_masks(B, T, R, 1, 0.5, x.device, g)
     rec = measure_batch(model, x, y, masks, samples_per_loop=4, window=5, generator=g, null_per_batch=4)
-    assert rec["delta"].shape == (B * 3 * 4, 6)
+    assert rec["delta"].shape == (B * (R - 1) * 4, 6)
+    assert sorted(set(rec["loop"].tolist())) == list(range(1, R))
     assert rec["null_abs"].max() < 1e-9
     base = model(x, y, masks=masks).token_loss
     for n in range(rec["loop"].numel()):

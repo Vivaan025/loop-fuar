@@ -6,7 +6,7 @@ Each head regresses its measured value (Huber loss, targets in units of their tr
 The future head is trained only on non-final loops: in the final loop the target is exactly
 zero by construction and the policy never queries the head there.
 
-Reported on held-out sequences, per head: Pearson / Spearman correlation, R^2, top-20% overlap
+Reported on held-out sequences, per head: Pearson / Spearman correlation, R^2, mean absolute error, top-20% overlap
 with the true ranking, and the fraction of achievable value captured by selecting the predicted
 top 20% - next to the same numbers for the entropy (difficulty) heuristic.
 """
@@ -34,6 +34,19 @@ def ranking_metrics(score: np.ndarray, value: np.ndarray) -> dict:
         "spearman": spearman(score, value),
         "top20_overlap": topk_overlap(score, value, 0.2),
         "captured_top20": captured_fraction(score, value, 0.2),
+    }
+
+
+def regression_metrics(pred: np.ndarray, true: np.ndarray) -> dict:
+    """Calibration-sensitive metrics, next to the same errors for a constant predictor."""
+    ss_res, ss_tot = ((true - pred) ** 2).sum(), ((true - true.mean()) ** 2).sum()
+    return {
+        "r2": float(1 - ss_res / ss_tot) if ss_tot > 0 else float("nan"),
+        "mae": float(np.abs(true - pred).mean()),
+        "mae_of_mean_predictor": float(np.abs(true - true.mean()).mean()),
+        "mae_of_median_predictor": float(np.abs(true - np.median(true)).mean()),
+        "target_mean": float(true.mean()),
+        "target_std": float(true.std()),
     }
 
 
@@ -100,14 +113,17 @@ def main() -> None:
         train_head(head, tr, targets["train"][name], idx_tr, uc, device, name)
         pred = predict(head, va, idx_va, device)
         true = targets["val"][name][idx_va].numpy().astype(np.float64)
-        ss_res, ss_tot = ((true - pred) ** 2).sum(), ((true - true.mean()) ** 2).sum()
-        entry = {"overall": {**ranking_metrics(pred, true), "r2": float(1 - ss_res / ss_tot) if ss_tot > 0 else float("nan")},
+        entry = {"overall": {**ranking_metrics(pred, true), **regression_metrics(pred, true)},
                  "entropy_baseline": ranking_metrics(va["entropy"][idx_va].numpy().astype(np.float64), true),
                  "by_loop": {}}
         loops = va["loop"][idx_va].numpy()
         for r in sorted(set(loops.tolist())):
             m = loops == r
-            entry["by_loop"][f"loop{r}"] = ranking_metrics(pred[m], true[m])
+            entry["by_loop"][f"loop{r}"] = {**ranking_metrics(pred[m], true[m]), **regression_metrics(pred[m], true[m]),
+                                            "entropy_spearman": spearman(va["entropy"][idx_va].numpy().astype(np.float64)[m], true[m])}
+            b = entry["by_loop"][f"loop{r}"]
+            print(f"[utility:{name}] loop{r}: pearson {b['pearson']:+.3f} | spearman {b['spearman']:+.3f} | "
+                  f"R2 {b['r2']:+.3f} | MAE {b['mae']:.5f} (constant {b['mae_of_median_predictor']:.5f})")
         report["heads"][name] = entry
         o, e = entry["overall"], entry["entropy_baseline"]
         print(f"[utility:{name}] val: spearman {o['spearman']:.3f} (entropy {e['spearman']:.3f}) | "

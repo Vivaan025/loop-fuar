@@ -25,7 +25,8 @@ bash scripts/run_pipeline.sh configs/enwik8.yaml 0
 bash scripts/run_pipeline.sh configs/wikitext103.yaml 0
 
 # so the job survives an SSH disconnect:
-nohup bash scripts/run_pipeline.sh configs/wikitext103.yaml 0 > wt103_s0.log 2>&1 &
+tmux new -s fuar      # then, inside tmux:
+bash scripts/run_pipeline.sh configs/wikitext103.yaml 0 2>&1 | tee wt103_s0.log
 ```
 
 Run at least three seeds per benchmark, then aggregate:
@@ -73,6 +74,16 @@ How the numbers are made comparable:
 | 4a. Quality vs compute | `python -m fuar.evaluate` | `eval/` (subset), `eval_threshold/`, `eval_full/` (whole test split) |
 | 4b. GPU latency | `python -m fuar.benchmark` | `eval/latency.json` |
 | 4c. Policy fine-tuning | `python -m fuar.train train.schedule=policy ...` | `runs/<name>_s<seed>_ft_<policy>/` |
+
+## Depth experiment: 4 loops versus 8 loops at matched compute
+
+`scripts/run_depth_experiment.sh` runs the comparison one stage at a time (`probe`, `train`,
+`measure`, `evaluate`, optional `oracle`); each stage is a foreground job meant for tmux and
+refuses to start without a GPU. `configs/enwik8_L8.yaml` lists every difference from the 4-loop
+config. The 8-loop model trains for half as many steps (equal executed training compute, so it
+sees half as much text) and is evaluated at budgets giving the same block applications per token.
+`scripts/schedule_stability.py` re-measures the same tokens under re-drawn later schedules to
+bound how predictable the utility targets can be.
 
 ## What is implemented
 

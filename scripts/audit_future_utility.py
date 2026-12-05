@@ -1,6 +1,14 @@
 """Read-only audit: is future utility a useful allocation signal?
 
     PYTHONPATH=. python scripts/audit_future_utility.py runs/enwik8_s0
+    PYTHONPATH=. python scripts/audit_future_utility.py runs/enwik8_L8_s0 --budgets 0.0536,0.1071,0.2143,0.3214,0.4286
+    PYTHONPATH=. python scripts/audit_future_utility.py <run> --window 16 --utility <run>/utility_w16/utility.pt
+
+``--budgets``  selection fractions per extra loop (default 12.5/25/50/75%). Per-sequence Top-K can
+               only realise multiples of 1/samples_per_loop; the realised fraction is printed and
+               budgets that round to zero picks are shown as n/a (use the pooled table for those).
+``--window``   future horizon in tokens used for the measured future-value (default: all recorded).
+``--utility``  utility heads to audit (default ``<run>/utility/utility.pt``).
 
 Uses only artifacts that already exist in the run directory (validation counterfactuals, the
 trained utility heads, saved per-sequence evaluation losses). It trains nothing, needs no GPU and
@@ -22,8 +30,8 @@ sequence and loop), measured under *random* base schedules with later schedules 
 
 from __future__ import annotations
 
+import argparse
 import json
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -33,7 +41,7 @@ from fuar.counterfactual import load_shards, utility_targets
 from fuar.stats import cluster_bootstrap_mean, paired_bootstrap, pearson, spearman
 from fuar.utility import load_estimator
 
-BUDGETS = (0.125, 0.25, 0.5, 0.75)
+DEFAULT_BUDGETS = "0.125,0.25,0.5,0.75"
 HORIZONS = (4, 16, 32, 64, 128)
 
 
@@ -60,16 +68,26 @@ def fmt_ci(res: dict, scale: float = 1.0) -> str:
 
 
 def main() -> None:
-    run = Path(sys.argv[1])
-    out_dir = run / "audit"
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("run")
+    ap.add_argument("--budgets", default=DEFAULT_BUDGETS)
+    ap.add_argument("--window", type=int, default=0)
+    ap.add_argument("--utility", default="")
+    args = ap.parse_args()
+    BUDGETS = tuple(float(b) for b in args.budgets.split(","))
+    run = Path(args.run)
+    out_dir = run / ("audit" if not args.window else f"audit_w{args.window}")
     out_dir.mkdir(parents=True, exist_ok=True)
     meta = json.loads((run / "cf" / "meta.json").read_text())
     R = meta["config"]["model"]["max_loops"]
     d = load_shards(str(run / "cf"), "val")
-    est = load_estimator(str(run / "utility" / "utility.pt"))
+    est = load_estimator(args.utility or str(run / "utility" / "utility.pt"))
     delta = d["delta"].double().numpy()
     W = delta.shape[1] - 1
-    s_true, f_true = (t.double().numpy() for t in utility_targets(d["delta"]))
+    if args.window:
+        W = min(args.window, W)
+        delta = delta[:, : W + 1]
+    s_true, f_true = (t.double().numpy() for t in utility_targets(d["delta"], W))
     loop_t = d["loop"].long()
     with torch.no_grad():
         preds = []
@@ -91,7 +109,7 @@ def main() -> None:
                     "noise_floor": meta["splits"].get("val", {}), "topk": {}, "gain": {}, "deployed": {},
                     "future_head": {}, "offset": {}}
 
-    print(f"run {run} | {loop.size:,} validation counterfactuals | max_loops={R} | window={W}")
+    print(f"run {run} | {loop.size:,} validation counterfactuals | max_loops={R} | future horizon={W} tokens")
     print("LIMITATIONS: sampled tokens only; random base schedules with later schedules held fixed; "
           "'measured' rankings are label-dependent oracles; one model, one seed.\n")
 
@@ -115,7 +133,7 @@ def main() -> None:
         scopes = [(f"loop{r}", loop == r) for r in loops] + [("all extra loops", np.ones_like(final))]
         for scope, m in scopes:
             print(f"\n{scope}  (n={int(m.sum()):,}; mean utility of all tokens {total[m].mean():.5f})")
-            print(f"  {'ranking':<32}" + "".join(f"{f'top {b:.1%}':>22}" for b in BUDGETS))
+            print(f"  {'ranking':<32}" + "".join(f"{f'top {b:.2%}':>22}" for b in BUDGETS))
             rows = {}
             for name, score in rankings.items():
                 cells, vals = [], []
@@ -137,11 +155,17 @@ def main() -> None:
                             full[np.flatnonzero(m)] = sel
                             sel = full
                         picks[(per_seq, scope, name, b)] = sel
+                        if not sel.any():  # budget rounds to zero picks per sequence
+                            vals.append(float("nan"))
+                            cells.append("n/a")
+                            continue
                         val, fut = total[sel].mean(), f_true[sel].mean()
                     vals.append(val)
                     cells.append(f"{val:.5f} [{fut / val:5.1%}]" if val else f"{val:.5f}")
                 rows[name] = vals
                 print(f"  {name:<32}" + "".join(f"{c:>22}" for c in cells))
+            realised = [float(picks[(per_seq, scope, "entropy", b)][m].mean()) for b in BUDGETS]
+            print(f"  {'(realised selection fraction)':<32}" + "".join(f"{x:>22.1%}" for x in realised))
             report["topk"].setdefault(mode, {})[scope] = {k: dict(zip(map(str, BUDGETS), v)) for k, v in rows.items()}
 
         print(f"\nB. {mode}: gain in mean selected utility (nats), 95% sequence-level bootstrap CI")
@@ -153,6 +177,9 @@ def main() -> None:
                 print(line)
                 for b in BUDGETS:
                     sa, sb = picks[(per_seq, scope, a, b)], picks[(per_seq, scope, b_name, b)]
+                    if not sa.any() or not sb.any():
+                        print(f"      top {b:>5.1%}: n/a (budget rounds to zero picks per sequence)")
+                        continue
                     k = max(int(sa.sum()), 1)
                     contrib = total * (sa.astype(float) - sb.astype(float)) * (int(m.sum()) / k)
                     res = cluster_bootstrap_mean(contrib[m], seq[m])
@@ -166,7 +193,7 @@ def main() -> None:
     # ---------------------------------------------------------------- C
     print("=" * 100)
     print("C. Deployed routing (actual model loss, nats/token; negative = first policy better), paired by sequence")
-    for sub in ("eval_full", "eval", "eval_threshold"):
+    for sub in ("eval_val", "eval_matched_test", "eval_matched_test_threshold", "eval_full", "eval", "eval_threshold"):
         path = run / sub / "per_sequence.npz"
         if not path.exists():
             continue
