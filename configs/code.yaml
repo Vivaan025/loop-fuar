@@ -1,9 +1,8 @@
-# Code modelling (Python functions from CodeSearchNet, GPT-2 BPE): variable references and
-# dependencies between distant pieces of code.
+# CodeSearchNet-Python (Husain et al., 2019), standard train/validation/test split of whole
+# functions: variable references and dependencies between distant pieces of code.
+# There is no standard unit for code, so perplexity is per GPT-2 BPE token.
 # Prepare once:  python -m fuar.prepare_data --config configs/code.yaml
-# Any Hub dataset with a text column works: change hf_path / hf_name / text_field.
 model:
-  vocab_size: 50257
   d_model: 512
   n_heads: 8
   d_ff: 2048
@@ -11,12 +10,15 @@ model:
   min_loops: 1
   max_seq_len: 512
 data:
-  name: tokens
   seq_len: 512
   data_dir: data/code_python
+  source: hf
+  tokenizer: gpt2
+  unit: token
   hf_path: code-search-net/code_search_net
   hf_name: python
   text_field: whole_func_string
+  rows_are_lines: false
 train:
   out_dir: runs/code_s0
   schedule: random

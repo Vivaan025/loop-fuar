@@ -9,13 +9,14 @@ Writes ``train.bin / val.bin / test.bin`` (uint16 token streams) and ``meta.json
 encode, so results can be reported in the benchmark's own metric:
 
 * ``unit: word``  word-level perplexity. Words are counted as in the standard WikiText
-                  protocol: whitespace-separated tokens plus one end-of-line symbol per
-                  non-empty line (which gives the canonical 245,569 for the WikiText test set).
+                  protocol: whitespace-separated tokens plus one end-of-line symbol per line,
+                  blank lines included (this reproduces the canonical 245,569 test tokens).
 * ``unit: char``  bits per character (enwik8: per byte).
 * ``unit: token`` no conversion; perplexity is per model token and tokenizer-specific.
 
-Rows that end in a newline are lines of a running text and are concatenated as they are; other
-rows are treated as separate documents and followed by the end-of-text token.
+With ``data.rows_are_lines`` the dataset rows are the lines of one running text (WikiText) and
+are concatenated verbatim, blank lines included, so the model is charged for every symbol the
+benchmark counts. Otherwise rows are separate documents, each followed by the end-of-text token.
 """
 
 from __future__ import annotations
@@ -82,9 +83,13 @@ def prepare_hf(cfg: DataConfig, out: Path) -> dict:
         n_tokens = n_units = 0
         with open(out / f"{name}.bin", "wb") as f:
             for start in range(0, len(ds), 1000):
-                texts = [t for t in ds[start : start + 1000][cfg.text_field] if t and t.strip()]
+                rows = ds[start : start + 1000][cfg.text_field]
+                if cfg.rows_are_lines:  # restore the blank lines the Hub copy stores as ""
+                    texts = [t if t else " \n" for t in rows]
+                else:
+                    texts = [t for t in rows if t and t.strip()]
                 for text, ids in zip(texts, encode_batch(texts)):
-                    arr = np.asarray(ids + ([] if text.endswith("\n") else eot), dtype=np.uint16)
+                    arr = np.asarray(ids + ([] if cfg.rows_are_lines else eot), dtype=np.uint16)
                     arr.tofile(f)
                     n_tokens += arr.size
                     n_units += count_units(text)

@@ -11,41 +11,66 @@ equal compute.
 
 ```bash
 pip install -e ".[data,plots,dev]"     # needs PyTorch >= 2.3 with CUDA
-pytest                                  # 23 correctness tests, a few seconds on CPU
+pytest                                  # correctness tests, a few seconds on CPU
 ```
 
 ## Running
 
-One command runs every stage for one config and seed:
+Develop locally, push, then pull and run on the GPU server:
 
 ```bash
-bash scripts/run_pipeline.sh configs/smoke.yaml 0          # ~1 minute, checks the install
-bash scripts/run_pipeline.sh configs/synthetic.yaml 0      # mechanism study
-bash scripts/run_pipeline.sh configs/wikitext103.yaml 0    # long-context language modelling
-bash scripts/run_pipeline.sh configs/code.yaml 0           # code
+git pull
+bash scripts/run_pipeline.sh configs/smoke.yaml 0          # install check, a few minutes
+bash scripts/run_pipeline.sh configs/enwik8.yaml 0
+bash scripts/run_pipeline.sh configs/wikitext103.yaml 0
 
-# over SSH, so the job survives a disconnect:
-nohup bash scripts/run_pipeline.sh configs/wikitext103.yaml 0 > wt_s0.log 2>&1 &
+# so the job survives an SSH disconnect:
+nohup bash scripts/run_pipeline.sh configs/wikitext103.yaml 0 > wt103_s0.log 2>&1 &
 ```
 
-Run at least three seeds per config, then aggregate:
+Run at least three seeds per benchmark, then aggregate:
 
 ```bash
-for s in 0 1 2; do bash scripts/run_pipeline.sh configs/synthetic.yaml $s; done
-python -m fuar.aggregate "runs/synthetic_s*/eval/results.json" --out runs/synthetic_summary
+for s in 0 1 2; do bash scripts/run_pipeline.sh configs/enwik8.yaml $s; done
+python -m fuar.aggregate "runs/enwik8_s*/eval_full/results.json" --out runs/enwik8_summary
 ```
 
 Training resumes automatically from `<run>/last.pt` if interrupted. Any config value can be
 overridden on the command line, e.g. `python -m fuar.train --config configs/code.yaml train.lr=3e-4`.
 
+## Benchmarks
+
+All experiments use public benchmarks with their standard splits; nothing is synthetic.
+
+| Config | Benchmark | Tokens | Reported metric |
+|---|---|---|---|
+| `wikitext103` | WikiText-103 (Merity et al., 2017), standard preprocessed version | GPT-2 BPE | word-level perplexity |
+| `enwik8` | enwik8, 90M/5M/5M bytes | bytes | bits per character |
+| `pg19` | PG-19 books (Rae et al., 2020) | GPT-2 BPE | word-level perplexity |
+| `code` | CodeSearchNet-Python (Husain et al., 2019) | GPT-2 BPE | per-token perplexity |
+| `smoke` | WikiText-2, tiny model | GPT-2 BPE | install check only |
+
+How the numbers are made comparable:
+
+- **Word-level perplexity from a subword model.** Perplexity is `exp(total NLL / number of
+  words)`, with words counted by the standard WikiText protocol. `prepare_data` reproduces the
+  canonical counts exactly (245,569 test, 217,646 validation). The model is open-vocabulary and
+  spells out the literal string `<unk>`, the usual caveat when comparing with closed-vocabulary
+  word-level models.
+- **Full test split, sliding window.** `eval_full/results.json` scores every test token exactly
+  once, each with at least half a window of context. These are the numbers to report. `eval/`
+  uses a subset of non-overlapping windows and is for fast policy comparison only.
+- **PG-19** published results use a different word vocabulary, so cross-paper comparison is
+  approximate; comparisons between policies in this repository are exact.
+
 | Stage | Command | Output (under `runs/<name>_s<seed>/`) |
 |---|---|---|
-| 0. Tokenise corpus | `python -m fuar.prepare_data` | `data/<name>/{train,val,test}.bin` |
+| 0. Download and tokenise | `python -m fuar.prepare_data` | `data/<name>/{train,val,test}.bin`, `meta.json` |
 | 1. Train backbone | `python -m fuar.train` | `last.pt`, `best.pt`, `log.jsonl` |
 | 2. Counterfactuals | `python -m fuar.collect` | `cf/{train,val}/shard_*.pt`, `cf/meta.json` |
 | 2b. Phase 1 analysis | `python -m fuar.analyze` | `cf/analysis.{md,json,png}` |
 | 3. Utility estimators | `python -m fuar.train_utility` | `utility/utility.pt`, `utility/metrics.json` |
-| 4a. Quality vs compute | `python -m fuar.evaluate` | `eval/results.json`, `eval/per_sequence.npz` |
+| 4a. Quality vs compute | `python -m fuar.evaluate` | `eval/` (subset), `eval_threshold/`, `eval_full/` (whole test split) |
 | 4b. GPU latency | `python -m fuar.benchmark` | `eval/latency.json` |
 | 4c. Policy fine-tuning | `python -m fuar.train train.schedule=policy ...` | `runs/<name>_s<seed>_ft_<policy>/` |
 
@@ -84,10 +109,9 @@ A budget `rate` is the fraction of tokens updated in each extra loop, so compute
 exactly per sequence; `threshold` selection uses one calibrated cut per loop and is causal, so it
 is the rule that could run during generation.
 
-**Data** (`fuar/data.py`). `synthetic` is a variable-binding task with reference chains
-(`v7 = d4 ; v2 = v7 ; ? v2 : d4 ;`), where resolving a definition early helps a later query and
-the definition's own next token is trivial. WikiText-103 and CodeSearchNet-Python are tokenised
-with GPT-2 BPE; any Hub dataset with a text column works by editing the config.
+**Data** (`fuar/data.py`, `fuar/prepare_data.py`). Benchmark corpora as flat token streams with
+the token-to-word (or character) ratio recorded per split. Any Hub dataset with a text column
+works by editing a config.
 
 ## Design decisions that affect interpretation
 
@@ -123,7 +147,6 @@ with GPT-2 BPE; any Hub dataset with a text column works by editing the config.
 - *Novelty*: is the rank correlation between self-value and future-value low, and does ranking by
   future-value capture total value that ranking by self-value or entropy misses? If self-value
   already ranks tokens the same way, future-awareness adds nothing.
-- *Role table* (synthetic only): future-value should concentrate on definition tokens.
 - *Additivity*: `joint / sum` near 1 means single-token values add up and Top-K is justified;
   a ratio far from 1 means token interactions matter.
 
@@ -139,4 +162,7 @@ with GPT-2 BPE; any Hub dataset with a text column works by editing the config.
   call; it is a faithful reference for latency, not a tuned kernel. On small models it is slower
   than the dense path.
 - Mixture-of-Recursions and similar published baselines are not implemented.
+- The reference model is small (one 512-wide block, four loops), so absolute benchmark numbers
+  will be well behind published state of the art; the claim under test is the relative
+  quality-versus-compute trade-off between allocation policies on standard data.
 - `torch.compile` is not used.

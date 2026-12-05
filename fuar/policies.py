@@ -186,6 +186,7 @@ class UtilityPolicy(Policy):
         super().__init__(selector)
         self.est, self.alpha, self.beta = estimator, alpha, beta
         self.name = "fuar" if alpha and beta else ("self" if alpha else "future")
+        self.gen = torch.Generator().manual_seed(0)
         self.macs_per_token = (estimator.self_head.macs() if alpha else 0.0) + (
             estimator.future_head.macs() if beta else 0.0
         )
@@ -199,6 +200,10 @@ class UtilityPolicy(Policy):
             score = score + self.alpha * self.est.self_value(h, last_delta, r, rate).float()
         if self.beta and r < self.model.R - 1:
             score = score + self.beta * self.est.future_value(h, last_delta, r, rate).float()
+        elif not self.alpha:
+            # Future-only ablation in the final loop: every token has future-value exactly zero,
+            # so there is nothing to rank. Allocate at random rather than by an index artefact.
+            score = torch.rand(B, T, generator=self.gen).to(h.device)
         return score
 
 

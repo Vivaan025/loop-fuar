@@ -45,6 +45,7 @@ class DataConfig:
     hf_name: str = "wikitext-103-v1"
     hf_kwargs: dict = field(default_factory=dict)
     text_field: str = "text"
+    rows_are_lines: bool = True  # rows are lines of one running text (WikiText), not documents
     split_train: str = "train"
     split_val: str = "validation"
     split_test: str = "test"

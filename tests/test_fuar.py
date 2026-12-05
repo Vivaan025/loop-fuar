@@ -6,7 +6,7 @@ import torch
 
 from fuar.config import DataConfig, ModelConfig, load_config
 from fuar.counterfactual import flip_window_deltas, joint_vs_single, measure_batch, utility_targets
-from fuar.data import ROLE_ID, SyntheticVocab, generate_synthetic
+from fuar.data import TokenData
 from fuar.model import LoopedTransformer
 from fuar.policies import (
     EntropyPolicy, FixedDepthPolicy, OraclePolicy, RandomPolicy, Selector, UtilityPolicy, sample_random_masks, topk_mask,
@@ -215,30 +215,35 @@ def test_block_macs():
     assert block_macs(cfg, masks) == pytest.approx((3 * per_update + (1 + 2 + 3) * 16) / 3)
 
 
-def test_synthetic_task_is_consistent():
-    cfg = DataConfig(seq_len=120, n_vars=40, n_values=6, max_depth=3)
-    d = generate_synthetic(cfg, 20, seed=0)
-    voc = SyntheticVocab(40, 6)
-    assert d["tokens"].max() < voc.size
-    for toks, roles, depth in zip(d["tokens"], d["role"], d["depth"]):
-        value, dep = {}, {}
-        i = 1
-        while i + 4 < len(toks):
-            if toks[i] == voc.QUERY:
-                var = toks[i + 1]
-                assert roles[i + 3] == ROLE_ID["answer"]
-                assert toks[i + 3] == value[var] and depth[i + 3] == dep[var]
-                i += 5
-            else:
-                var, rhs = toks[i], toks[i + 2]
-                assert var not in value
-                if rhs >= voc.val0:
-                    value[var], dep[var] = rhs, 0
-                else:
-                    value[var], dep[var] = value[rhs], dep[rhs] + 1
-                assert dep[var] <= 3
-                i += 4
-        assert (depth[roles != ROLE_ID["answer"]] == -1).all()
+def test_sliding_evaluation_scores_every_token_once(tmp_path):
+    import json
+
+    n, T = 1000, 64
+    stream = (np.arange(n) % 251).astype(np.uint16)
+    for split in ("train", "val", "test"):
+        stream.tofile(tmp_path / f"{split}.bin")
+    info = {"n_tokens": n, "n_units": n // 2}
+    (tmp_path / "meta.json").write_text(json.dumps(
+        {"vocab_size": 251, "tokenizer": "test", "unit": "word", "splits": {s: info for s in ("train", "val", "test")}}))
+    data = TokenData(DataConfig(seq_len=T, data_dir=str(tmp_path)))
+    assert data.tokens_per_unit("test") == pytest.approx(2.0)
+    for stride in (16, 32, 64):
+        hits = np.zeros(n, dtype=np.int64)
+        for batch in data.eval_batches("test", 4, stride=stride):
+            assert torch.equal(batch.x[:, 1:], batch.y[:, :-1])
+            first_scored = batch.score.float().argmax(1)
+            for row in range(batch.x.shape[0]):
+                start = int(batch.x[row, 0])  # stream is arange(n) % 251 with n small enough to locate rows
+                pos = np.flatnonzero(batch.score[row].numpy())
+                # every scored position has at least T - stride tokens of context, except at the start
+                assert first_scored[row] >= T - stride or hits.sum() < T
+                true_start = next(s for s in range(start, n, 251) if s + T < n and
+                                  np.array_equal(stream[s : s + T], batch.x[row].numpy()) and
+                                  (hits[s + 1 + pos] == 0).all())
+                hits[true_start + 1 + pos] += 1
+        assert (hits[1:] == 1).all() and hits[0] == 0  # each predictable token scored exactly once
+    windows = list(data.eval_batches("test", 4, max_batches=2))
+    assert len(windows) == 2 and windows[0].score is None
 
 
 def test_stats():

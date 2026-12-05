@@ -1,7 +1,8 @@
-# Long-context language modelling on WikiText-103 (GPT-2 BPE), the plan's reference architecture.
+# WikiText-103, the standard word-level language-modelling benchmark (Merity et al., 2017).
+# Standard preprocessed version and standard splits; the model uses GPT-2 BPE and results are
+# reported as word-level perplexity (total NLL / 245,569 test words), the benchmark's metric.
 # Prepare once:  python -m fuar.prepare_data --config configs/wikitext103.yaml
 model:
-  vocab_size: 50257
   d_model: 512
   n_heads: 8
   d_ff: 2048
@@ -9,12 +10,15 @@ model:
   min_loops: 1
   max_seq_len: 512
 data:
-  name: tokens
   seq_len: 512
   data_dir: data/wikitext103
+  source: hf
+  tokenizer: gpt2
+  unit: word
   hf_path: Salesforce/wikitext
-  hf_name: wikitext-103-raw-v1
+  hf_name: wikitext-103-v1
   text_field: text
+  rows_are_lines: true
 train:
   out_dir: runs/wikitext103_s0
   schedule: random

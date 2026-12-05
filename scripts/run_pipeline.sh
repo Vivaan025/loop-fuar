@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Full FUAR pipeline for one config and one seed.
 #
-#   bash scripts/run_pipeline.sh configs/synthetic.yaml 0
+#   bash scripts/run_pipeline.sh configs/enwik8.yaml 0
 #   bash scripts/run_pipeline.sh configs/wikitext103.yaml 1
 #
 # For a long job over SSH, keep it alive after disconnecting:
@@ -38,6 +38,10 @@ python -m fuar.train_utility "${COMMON[@]}"
 echo "=== [4a] evaluation on the shared backbone (no policy-specific training) ==="
 python -m fuar.evaluate "${COMMON[@]}"
 python -m fuar.evaluate "${COMMON[@]}" eval.selection=threshold eval.out_dir="$RUN/eval_threshold"
+
+echo "=== [4a'] benchmark numbers: the whole test split, sliding window ==="
+STRIDE=$(python -c "from fuar.config import load_config; print(load_config('$CONFIG').data.seq_len // 2)")
+python -m fuar.evaluate "${COMMON[@]}" eval.max_batches=0 eval.stride="$STRIDE" eval.out_dir="$RUN/eval_full"   "eval.policies=[random,entropy,self,future,fuar]"
 
 echo "=== [4b] GPU latency ==="
 python -m fuar.benchmark "${COMMON[@]}"
